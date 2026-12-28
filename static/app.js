@@ -1123,10 +1123,13 @@ function bindEvents() {
     }
   };
 
-  // Import directly from Lichess
+  // Import directly from Lichess (supports Broadcast, Study, Swiss, Arena, Single Game, Username, or direct .pgn URL)
   document.getElementById("btn-import-lichess").onclick = async () => {
     const def = App.currentStudent || "vetmohit89";
-    const q = window.prompt("Enter a Lichess username (e.g. vetmohit89) or paste a Lichess Swiss/Arena tournament URL:", def);
+    const q = window.prompt(
+      "Paste ANY Lichess link (Broadcast, Study, Swiss, Arena, Game) or a username (e.g. vetmohit89):",
+      def
+    );
     if (!q || !q.trim()) return;
     setLoading(true, `Fetching games from Lichess (${q.trim()})...`);
     try {

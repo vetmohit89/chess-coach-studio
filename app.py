@@ -285,6 +285,61 @@ def resolve_pgn(filename: str) -> Path:
     raise FileNotFoundError(f"PGN not found: {safe_name}")
 
 
+PGN_INDEX_CACHE = {}
+
+
+def index_pgn_file(filename: str):
+    """Fast cached PGN header + byte-offset indexer (handles 500+ game broadcasts in milliseconds)."""
+    p = resolve_pgn(filename)
+    stat = p.stat()
+    sig = (str(p), stat.st_mtime_ns, stat.st_size)
+    cached = PGN_INDEX_CACHE.get(str(p))
+    if cached and cached["sig"] == sig:
+        return cached["entries"]
+
+    raw_bytes = p.read_bytes()
+    entries = []
+    with open(p, "r", encoding="utf-8", errors="ignore", newline="") as f:
+        idx = 0
+        while True:
+            offset = f.tell()
+            headers = chess.pgn.read_headers(f)
+            if headers is None:
+                break
+            end_offset = f.tell()
+            chunk = raw_bytes[offset:end_offset].decode("utf-8", errors="ignore")
+            # Strip header lines & comments before counting moves
+            body = re.sub(r'(?m)^\[[^\]]*\]\s*$', '', chunk)
+            body_no_comments = re.sub(r'\{[^}]*\}', ' ', body)
+            move_nums = re.findall(r'\b(\d+)\.(?!\.)', body_no_comments)
+            has_moves = len(move_nums) > 0
+            moves_count = max((int(n) for n in move_nums), default=0)
+            entries.append({
+                "index": idx,
+                "offset": offset,
+                "headers": dict(headers),
+                "has_moves": has_moves,
+                "moves_count": moves_count,
+            })
+            idx += 1
+
+    PGN_INDEX_CACHE[str(p)] = {"sig": sig, "entries": entries}
+    return entries
+
+
+def read_single_pgn_game(filename: str, game_index: int):
+    entries = index_pgn_file(filename)
+    if game_index < 0 or game_index >= len(entries):
+        raise IndexError("Game index out of range")
+    p = resolve_pgn(filename)
+    with open(p, "r", encoding="utf-8", errors="ignore", newline="") as f:
+        f.seek(entries[game_index]["offset"])
+        game = chess.pgn.read_game(f)
+    if game is None:
+        raise ValueError("Could not parse game from PGN")
+    return game
+
+
 def read_pgn_games(filename: str):
     p = resolve_pgn(filename)
     games = []
@@ -316,10 +371,7 @@ def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool =
     if not force and ckey in cache:
         return cache[ckey]
 
-    games = read_pgn_games(filename)
-    if game_index < 0 or game_index >= len(games):
-        raise IndexError("Game index out of range")
-    _, game = games[game_index]
+    game = read_single_pgn_game(filename, game_index)
 
     mainline_nodes = list(game.mainline())
     if not mainline_nodes:
@@ -557,16 +609,17 @@ class CoachHandler(SimpleHTTPRequestHandler):
                         return self._send_json({"students": []})
                     pgn_name = pgns[0]["filename"]
 
-                games = read_pgn_games(pgn_name)
+                entries = index_pgn_file(pgn_name)
                 stats = {}
-                for _, g in games:
-                    if next(iter(g.mainline_moves()), None) is None:
+                for e in entries:
+                    if not e["has_moves"]:
                         continue
-                    w = g.headers.get("White", "")
-                    b = g.headers.get("Black", "")
-                    res = g.headers.get("Result", "*")
-                    we = g.headers.get("WhiteElo", "?")
-                    be = g.headers.get("BlackElo", "?")
+                    h = e["headers"]
+                    w = h.get("White", "")
+                    b = h.get("Black", "")
+                    res = h.get("Result", "*")
+                    we = h.get("WhiteElo", "?")
+                    be = h.get("BlackElo", "?")
                     for name, col, elo in [(w, "w", we), (b, "b", be)]:
                         if not name:
                             continue
@@ -587,19 +640,20 @@ class CoachHandler(SimpleHTTPRequestHandler):
                 student = (qs.get("student") or [""])[0]
                 if not pgn_name or not student:
                     return self._send_json({"games": []})
-                games = read_pgn_games(pgn_name)
+                entries = index_pgn_file(pgn_name)
                 cache = load_json(CACHE_PATH, {})
                 out = []
-                for idx, g in games:
-                    plies = sum(1 for _ in g.mainline_moves())
-                    if plies == 0:
+                for e in entries:
+                    if not e["has_moves"]:
                         continue
-                    w = g.headers.get("White", "")
-                    b = g.headers.get("Black", "")
+                    idx = e["index"]
+                    h = e["headers"]
+                    w = h.get("White", "")
+                    b = h.get("Black", "")
                     if student.lower() not in (w.lower(), b.lower()):
                         continue
                     is_w = w.lower() == student.lower()
-                    res = g.headers.get("Result", "*")
+                    res = h.get("Result", "*")
                     if res == "1/2-1/2":
                         outcome = "draw"
                     elif (res == "1-0" and is_w) or (res == "0-1" and not is_w):
@@ -611,16 +665,16 @@ class CoachHandler(SimpleHTTPRequestHandler):
                     out.append({
                         "pgn": pgn_name,
                         "game_index": idx,
-                        "game_id": g.headers.get("GameId") or f"game_{idx + 1}",
-                        "chapter_name": g.headers.get("ChapterName", ""),
+                        "game_id": h.get("GameId") or f"game_{idx + 1}",
+                        "chapter_name": h.get("ChapterName") or (f"R{h.get('Round')} vs {b if is_w else w}" if h.get("Round") and h.get("Round") not in ("-", "?") else ""),
                         "student_color": "w" if is_w else "b",
                         "opponent": b if is_w else w,
-                        "opponent_elo": g.headers.get("BlackElo" if is_w else "WhiteElo", "?"),
-                        "student_elo": g.headers.get("WhiteElo" if is_w else "BlackElo", "?"),
+                        "opponent_elo": h.get("BlackElo" if is_w else "WhiteElo", "?"),
+                        "student_elo": h.get("WhiteElo" if is_w else "BlackElo", "?"),
                         "result": res,
                         "outcome": outcome,
-                        "termination": g.headers.get("Termination", ""),
-                        "moves_count": (plies + 1) // 2,
+                        "termination": h.get("Termination", ""),
+                        "moves_count": e["moves_count"],
                         "cached": cached is not None,
                         "accuracy": cached["student_accuracy"] if cached else None,
                         "acpl": cached["student_acpl"] if cached else None,
@@ -669,33 +723,93 @@ class CoachHandler(SimpleHTTPRequestHandler):
                 query = (body.get("query") or "").strip()
                 max_games = max(1, min(50, int(body.get("max_games", 15))))
                 if not query:
-                    return self._send_json({"error": "Enter a Lichess username or tournament URL"}, HTTPStatus.BAD_REQUEST)
+                    return self._send_json({"error": "Enter a Lichess username, broadcast, study, swiss, arena, game, or .pgn URL"}, HTTPStatus.BAD_REQUEST)
 
-                swiss_m = re.search(r"lichess\.org/swiss/([A-Za-z0-9]+)", query)
-                arena_m = re.search(r"lichess\.org/tournament/([A-Za-z0-9]+)", query)
-                if swiss_m:
-                    tid = swiss_m.group(1)
-                    url = f"https://lichess.org/api/swiss/{tid}/games"
-                    fname = f"lichess_swiss_{tid}_{time.strftime('%Y-%m-%d')}.pgn"
-                elif arena_m:
-                    tid = arena_m.group(1)
-                    url = f"https://lichess.org/api/tournament/{tid}/games"
-                    fname = f"lichess_arena_{tid}_{time.strftime('%Y-%m-%d')}.pgn"
+                # Build candidate PGN URLs in priority order
+                candidate_urls = []
+                date_str = time.strftime("%Y-%m-%d")
+                clean_q = query.split("#")[0].split("?")[0].rstrip("/")
+
+                if re.match(r"^https?://.*\.pgn$", clean_q, re.I):
+                    candidate_urls.append(query)
+                    base = re.sub(r"[^A-Za-z0-9._-]", "_", Path(urllib.parse.urlparse(clean_q).path).name)
+                    fname = base if base.lower().endswith(".pgn") else f"{base}.pgn"
+                elif "lichess.org/broadcast/" in clean_q:
+                    after = clean_q.split("lichess.org/broadcast/", 1)[1].strip("/")
+                    parts = [p for p in after.split("/") if p]
+                    slug = re.sub(r"[^A-Za-z0-9_-]", "", parts[0])[:36] if parts else "broadcast"
+                    # Broadcast tournament: /broadcast/<slug>/<tournamentId> (2 parts)
+                    # Broadcast round/game: /broadcast/<slug>/<roundSlug>/<roundId>(/<gameId>)? (3+ parts)
+                    if len(parts) >= 3:
+                        round_id = parts[2]
+                        candidate_urls.append(f"https://lichess.org/api/broadcast/round/{round_id}.pgn")
+                        candidate_urls.append(f"https://lichess.org/api/broadcast/{round_id}.pgn")
+                        fname = f"lichess_broadcast_{slug}_{round_id}.pgn"
+                    elif len(parts) == 2:
+                        tid = parts[1]
+                        candidate_urls.append(f"https://lichess.org/api/broadcast/{tid}.pgn")
+                        candidate_urls.append(f"https://lichess.org/api/broadcast/round/{tid}.pgn")
+                        fname = f"lichess_broadcast_{slug}_{tid}.pgn"
+                    else:
+                        return self._send_json({"error": "Could not find Broadcast ID in that URL."}, HTTPStatus.BAD_REQUEST)
+                elif "lichess.org/study/" in clean_q:
+                    after = clean_q.split("lichess.org/study/", 1)[1].strip("/")
+                    parts = [p for p in after.split("/") if p]
+                    sid = parts[0]
+                    if len(parts) >= 2:
+                        cid = parts[1]
+                        candidate_urls.append(f"https://lichess.org/api/study/{sid}/{cid}.pgn")
+                        candidate_urls.append(f"https://lichess.org/api/study/{sid}.pgn")
+                        fname = f"lichess_study_{sid}_{cid}.pgn"
+                    else:
+                        candidate_urls.append(f"https://lichess.org/api/study/{sid}.pgn")
+                        fname = f"lichess_study_{sid}.pgn"
+                elif re.search(r"lichess\.org/swiss/([A-Za-z0-9]+)", clean_q):
+                    tid = re.search(r"lichess\.org/swiss/([A-Za-z0-9]+)", clean_q).group(1)
+                    candidate_urls.append(f"https://lichess.org/api/swiss/{tid}/games")
+                    fname = f"lichess_swiss_{tid}_{date_str}.pgn"
+                elif re.search(r"lichess\.org/tournament/([A-Za-z0-9]+)", clean_q):
+                    tid = re.search(r"lichess\.org/tournament/([A-Za-z0-9]+)", clean_q).group(1)
+                    candidate_urls.append(f"https://lichess.org/api/tournament/{tid}/games")
+                    fname = f"lichess_arena_{tid}_{date_str}.pgn"
+                elif re.search(r"lichess\.org/@/([A-Za-z0-9_-]+)", clean_q):
+                    user = re.search(r"lichess\.org/@/([A-Za-z0-9_-]+)", clean_q).group(1)
+                    candidate_urls.append(f"https://lichess.org/api/games/user/{user}?max={max_games}&evals=true&opening=true")
+                    fname = f"lichess_{user}_{date_str}.pgn"
+                elif re.search(r"lichess\.org/(?:game/)?([A-Za-z0-9]{8,12})(?:/(?:white|black))?$", clean_q):
+                    gid = re.search(r"lichess\.org/(?:game/)?([A-Za-z0-9]{8,12})(?:/(?:white|black))?$", clean_q).group(1)[:8]
+                    candidate_urls.append(f"https://lichess.org/game/export/{gid}?evals=true&opening=true")
+                    fname = f"lichess_game_{gid}.pgn"
                 else:
-                    user = re.sub(r"[^A-Za-z0-9_-]", "", query.split("/")[-1])
+                    user = re.sub(r"[^A-Za-z0-9_-]", "", clean_q.split("/")[-1])
                     if not user:
                         return self._send_json({"error": "Invalid Lichess username or URL"}, HTTPStatus.BAD_REQUEST)
-                    url = f"https://lichess.org/api/games/user/{user}?max={max_games}&opening=true"
-                    fname = f"lichess_{user}_{time.strftime('%Y-%m-%d')}.pgn"
+                    candidate_urls.append(f"https://lichess.org/api/games/user/{user}?max={max_games}&evals=true&opening=true")
+                    fname = f"lichess_{user}_{date_str}.pgn"
 
-                req = urllib.request.Request(url, headers={"Accept": "application/x-chess-pgn", "User-Agent": "ReplayAndReviseChessCoach/1.0"})
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    pgn_text = resp.read().decode("utf-8", errors="ignore")
+                pgn_text = None
+                last_err = None
+                for url in candidate_urls:
+                    try:
+                        req = urllib.request.Request(
+                            url,
+                            headers={"Accept": "application/x-chess-pgn", "User-Agent": "ReplayAndReviseChessCoach/1.0"},
+                        )
+                        with urllib.request.urlopen(req, timeout=45) as resp:
+                            pgn_text = resp.read().decode("utf-8", errors="ignore")
+                        if pgn_text and '[Event "' in pgn_text:
+                            break
+                    except Exception as ex:
+                        last_err = ex
+
+                if not pgn_text or '[Event "' not in pgn_text:
+                    msg = f"Could not fetch PGN from Lichess ({last_err})" if last_err else "No games found for that Lichess link/username."
+                    return self._send_json({"error": msg}, HTTPStatus.NOT_FOUND)
+
                 cnt = len(re.findall(r'^\[Event\s+"', pgn_text, re.M))
-                if cnt == 0:
-                    return self._send_json({"error": "No games found for that Lichess username/tournament."}, HTTPStatus.NOT_FOUND)
                 dest = PGNS_DIR / fname
                 dest.write_text(pgn_text, encoding="utf-8")
+                PGN_INDEX_CACHE.pop(str(dest), None)
                 return self._send_json({"ok": True, "filename": fname, "games_count": cnt, "pgns": list_pgn_files()})
 
             if path == "/api/analyze-game":
