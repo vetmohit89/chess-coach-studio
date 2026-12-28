@@ -269,14 +269,17 @@ body {
   justify-content: center;
   cursor: pointer;
 }
-.sq-light { background: var(--sq-light); }
-.sq-dark  { background: var(--sq-dark); }
+.sq-light { background-color: var(--sq-light); }
+.sq-dark  { background-color: var(--sq-dark); }
 .sq-sel   { box-shadow: inset 0 0 0 3.5px #f59e0b; }
-.sq-last  { background: rgba(250, 204, 21, 0.48) !important; }
-.sq-err   { background: rgba(239, 68, 68, 0.46) !important; }
-.sq-ok    { background: rgba(34, 197, 94, 0.42) !important; }
+.sq-light.sq-last { background-color: #f6e78a; }
+.sq-dark.sq-last  { background-color: #dbc35c; }
+.sq-light.sq-err  { background-color: #f3a69c; }
+.sq-dark.sq-err   { background-color: #d47466; }
+.sq-light.sq-ok   { background-color: #cce8a0; }
+.sq-dark.sq-ok    { background-color: #9bc064; }
 .sq-hint  { box-shadow: inset 0 0 0 4px #3b82f6; }
-.sq-check { background: radial-gradient(circle, rgba(239,68,68,0.85) 0%, rgba(239,68,68,0.25) 75%) !important; }
+.sq-check { background-image: radial-gradient(circle, rgba(239,68,68,0.85) 0%, rgba(239,68,68,0.22) 72%); }
 
 .coord-rank {
   position: absolute; top: 2px; left: 3px;
