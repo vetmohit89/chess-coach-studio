@@ -1,7 +1,7 @@
 /* Replay & Revise — Interactive Chess Coaching Studio */
 
 const FILES = "abcdefgh";
-const START_FEN = "rnbqkbnr/pppp1ppp/8/8/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1";
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 // ---------------------------------------------------------------------------
 // App State
@@ -387,7 +387,7 @@ async function goToPly(targetPly, { skipAutoPause = false } = {}) {
   const nextMove = moves[targetPly]; // 0-indexed -> move about to be played
 
   if (targetPly === 0) {
-    await setBoardFen(START_FEN);
+    await setBoardFen((moves[0] && moves[0].fen_before) || START_FEN);
     setEvalBar(20, "+0.2");
   } else {
     const prev = moves[targetPly - 1];
