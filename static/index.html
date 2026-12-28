@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Replay &amp; Revise — Chess Coaching Studio</title>
+  <link rel="stylesheet" href="/static/style.css?v=3" />
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">♞</span>
+      <div>
+        <div class="brand-title">Replay &amp; Revise</div>
+        <div class="brand-sub">Local Stockfish Chess Coaching Studio</div>
+      </div>
+    </div>
+
+    <nav class="mode-nav" id="mode-nav">
+      <button class="mode-btn active" data-mode="replay">1. Guided Replay &amp; Revise</button>
+      <button class="mode-btn" data-mode="spar">2. What-If Sparring</button>
+      <button class="mode-btn" data-mode="quiz">3. Mistake Bank Quiz <span id="quiz-count-badge" class="pill-count">0</span></button>
+    </nav>
+
+    <div class="top-actions">
+      <button id="btn-import-lichess" class="btn btn-primary" title="Fetch latest games from a Lichess username or tournament URL">⬇ Lichess</button>
+      <label class="btn btn-secondary upload-label">
+        + Upload PGN
+        <input type="file" id="pgn-file-input" accept=".pgn" hidden />
+      </label>
+      <button id="theme-toggle" class="btn btn-secondary" title="Toggle Dark/Light Theme">☀ Light</button>
+    </div>
+  </header>
+
+  <!-- Main 3-Column Studio -->
+  <main class="studio">
+    <!-- Left Sidebar: PGN + Student + Games -->
+    <aside class="sidebar card">
+      <div class="section-block">
+        <label class="field-label" for="pgn-select">Tournament PGN</label>
+        <select id="pgn-select" class="select-input"></select>
+      </div>
+
+      <div class="section-block">
+        <label class="field-label" for="student-select">Student Focus</label>
+        <select id="student-select" class="select-input"></select>
+        <div id="student-summary" class="student-summary"></div>
+      </div>
+
+      <div class="games-header">
+        <span class="field-label" style="margin:0">Games</span>
+        <button id="btn-analyze-all" class="btn-link" title="Run Stockfish on all uncached games for this student">Analyze All</button>
+      </div>
+      <div id="games-list" class="games-list"></div>
+    </aside>
+
+    <!-- Center Stage: Board + Eval Bar + Controls + Eval Chart -->
+    <section class="stage">
+      <!-- Top Player Strip -->
+      <div class="player-bar">
+        <div class="player-info">
+          <span id="top-color-dot" class="color-dot dot-black"></span>
+          <span id="top-player-name" class="player-name">Opponent</span>
+          <span id="top-player-elo" class="player-elo"></span>
+          <span id="bot-badge" class="badge badge-bot hidden">BOT ACTIVE</span>
+        </div>
+        <div id="mode-indicator" class="badge badge-replay">GUIDED REPLAY</div>
+      </div>
+
+      <!-- Eval Bar + 8x8 Chessboard -->
+      <div class="board-row">
+        <div class="eval-bar" title="Stockfish Evaluation">
+          <div id="eval-fill-white" class="eval-fill-white" style="height:50%"></div>
+          <span id="eval-label" class="eval-label">0.0</span>
+        </div>
+
+        <div class="board-shell">
+          <div id="board" class="board"></div>
+          <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 464 464"></svg>
+
+          <!-- Promotion Chooser Overlay -->
+          <div id="promo-modal" class="promo-modal hidden">
+            <div class="promo-card">
+              <div class="promo-title">Promote Pawn To:</div>
+              <div id="promo-choices" class="promo-choices"></div>
+            </div>
+          </div>
+
+          <!-- Loading Overlay -->
+          <div id="board-loading" class="board-loading hidden">
+            <div class="spinner"></div>
+            <div id="loading-text">Analyzing game with Stockfish...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Player Strip -->
+      <div class="player-bar">
+        <div class="player-info">
+          <span id="bot-color-dot" class="color-dot dot-white"></span>
+          <span id="bot-player-name" class="player-name">Student</span>
+          <span id="bot-player-elo" class="player-elo"></span>
+        </div>
+        <div id="turn-indicator" class="turn-pill">White to move</div>
+      </div>
+
+      <!-- Transport Controls -->
+      <div class="transport-bar" id="replay-transport">
+        <button id="btn-first" class="btn btn-icon" title="Start of game">⏮</button>
+        <button id="btn-prev" class="btn btn-icon" title="Previous move (Left Arrow)">◀</button>
+        <button id="btn-next" class="btn btn-icon" title="Next move (Right Arrow)">▶</button>
+        <button id="btn-last" class="btn btn-icon" title="End of game">⏭</button>
+        <button id="btn-next-mistake" class="btn btn-accent">⚡ Next Turning Point</button>
+        <label class="toggle-inline" title="Automatically pause before student mistakes for revision">
+          <input type="checkbox" id="chk-auto-pause" checked />
+          <span>Pause on mistakes</span>
+        </label>
+        <button id="btn-flip" class="btn btn-secondary" style="margin-left:auto">⇅ Flip</button>
+      </div>
+
+      <!-- Evaluation Sparkline -->
+      <div class="chart-card card" id="eval-chart-wrap">
+        <div class="chart-header">
+          <span class="field-label" style="margin:0">Stockfish Evaluation Graph (Click any move to jump)</span>
+          <span id="game-accuracy-pill" class="mono muted"></span>
+        </div>
+        <canvas id="eval-chart" width="490" height="72"></canvas>
+      </div>
+    </section>
+
+    <!-- Right Console: Coaching Panel -->
+    <aside class="console card">
+      <!-- PANEL 1: Guided Replay & Revise -->
+      <div id="panel-replay" class="console-panel">
+        <div class="console-header">
+          <h3>Coach Console</h3>
+          <span id="move-tag-badge" class="badge hidden"></span>
+        </div>
+
+        <div id="coach-feedback" class="feedback-card neutral">
+          Select a game on the left to start <b>Guided Replay &amp; Revise</b>. At every Stockfish-flagged mistake, the student can click a piece to revise their move live!
+        </div>
+
+        <!-- Comparison Metrics -->
+        <div id="revision-compare" class="compare-grid hidden">
+          <div class="compare-box">
+            <div class="compare-label">Game Move</div>
+            <div id="cmp-game-move" class="compare-val text-err">—</div>
+          </div>
+          <div class="compare-box">
+            <div class="compare-label">Eval Swing</div>
+            <div id="cmp-eval-swing" class="compare-val">—</div>
+          </div>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="action-grid">
+          <button id="btn-spar-here" class="btn btn-primary full-width">⚔ Play Out Revision vs. Opponent Bot</button>
+          <button id="btn-hint" class="btn btn-secondary">💡 Hint (Piece)</button>
+          <button id="btn-best" class="btn btn-secondary">✓ Show Best</button>
+          <button id="btn-show-blunder" class="btn btn-secondary">✕ Game Blunder</button>
+          <button id="btn-reset-pos" class="btn btn-secondary">↺ Retry Move</button>
+          <button id="btn-save-mistake" class="btn btn-outline full-width">★ Save Position to Mistake Bank</button>
+        </div>
+
+        <!-- Move List -->
+        <div class="moves-section">
+          <div class="moves-header">
+            <span class="field-label" style="margin:0">Game Notation</span>
+            <span id="tp-count-label" class="muted small"></span>
+          </div>
+          <div id="moves-list" class="moves-list"></div>
+        </div>
+      </div>
+
+      <!-- PANEL 2: What-If Sparring -->
+      <div id="panel-spar" class="console-panel hidden">
+        <div class="console-header">
+          <h3>What-If Sparring</h3>
+          <span class="badge badge-bot">LIVE BOT</span>
+        </div>
+
+        <div id="spar-feedback" class="feedback-card info">
+          Play out your revised line! The opponent bot is calibrated to match your real opponent's rating.
+        </div>
+
+        <div class="section-block">
+          <div class="slider-row">
+            <label class="field-label" for="bot-elo-slider" style="margin:0">Opponent Bot Strength</label>
+            <span id="bot-elo-value" class="mono bold">1000 Elo</span>
+          </div>
+          <input type="range" id="bot-elo-slider" min="600" max="2000" step="50" value="1000" />
+          <div class="slider-labels">
+            <span>600 (Beginner)</span>
+            <span>1100 (Club Kid)</span>
+            <span>2000 (Strong)</span>
+          </div>
+        </div>
+
+        <div class="action-grid">
+          <button id="btn-spar-undo" class="btn btn-secondary">↩ Undo Move</button>
+          <button id="btn-spar-hint" class="btn btn-secondary">💡 Coach Hint</button>
+          <button id="btn-spar-reset" class="btn btn-secondary">↺ Restart Branch</button>
+          <button id="btn-spar-exit" class="btn btn-primary">← Back to Game</button>
+        </div>
+
+        <div class="moves-section">
+          <div class="moves-header">
+            <span class="field-label" style="margin:0">Sparring Moves (From Branch)</span>
+          </div>
+          <div id="spar-moves-log" class="spar-log"></div>
+        </div>
+      </div>
+
+      <!-- PANEL 3: Mistake Bank Quiz -->
+      <div id="panel-quiz" class="console-panel hidden">
+        <div class="console-header">
+          <h3>Mistake Bank Quiz</h3>
+          <span id="quiz-progress" class="mono small muted">0 cards</span>
+        </div>
+
+        <div id="quiz-feedback" class="feedback-card neutral">
+          Pick a saved mistake card below and play a better move on the board to build your student's streak!
+        </div>
+
+        <div class="action-grid">
+          <button id="btn-quiz-hint" class="btn btn-secondary">💡 Hint</button>
+          <button id="btn-quiz-best" class="btn btn-secondary">✓ Show Solution</button>
+          <button id="btn-quiz-spar" class="btn btn-primary">⚔ Spar From Here</button>
+          <button id="btn-quiz-next" class="btn btn-accent">Next Card →</button>
+        </div>
+
+        <div class="moves-section">
+          <div class="moves-header">
+            <span class="field-label" style="margin:0">Saved Cards (<span id="quiz-student-name"></span>)</span>
+          </div>
+          <div id="quiz-list" class="quiz-list"></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>
