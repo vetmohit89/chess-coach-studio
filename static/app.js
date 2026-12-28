@@ -430,8 +430,13 @@ async function goToPly(targetPly, { skipAutoPause = false } = {}) {
         tagBadge.classList.add("hidden");
       }
       let msg = `Move <b>${m.move_no}${dot} ${m.san}</b> (Eval: <span class="mono">${m.eval_white}</span>).`;
+      if (m.comment) {
+        msg += `<br/><span class="small">${m.comment}</span>`;
+      }
       if (m.is_student && m.tag !== "good") {
-        msg += `<br/>Stockfish preferred <b class="text-ok">${m.best_san}</b> (win% drop: ${m.win_drop}%). Click <b>◀ Prev</b> to retry revising this move!`;
+        msg += m.best_san
+          ? `<br/>Stockfish preferred <b class="text-ok">${m.best_san}</b> (win% drop: ${m.win_drop}%). Click <b>◀ Prev</b> to retry revising this move!`
+          : `<br/>Win% dropped ${m.win_drop}%. Click <b>◀ Prev</b> then <b>✓ Show Best</b> to revise this move!`;
       } else {
         msg += `<br/>Step forward, click <b>⚡ Next Turning Point</b>, or try any move directly on the board to explore a "What-If" revision!`;
       }
@@ -1009,9 +1014,12 @@ async function loadGames() {
     const badge = g.cached
       ? `<span class="mono">${g.accuracy}% · ⚡${g.turning_points_count}</span>`
       : `<span class="muted">Click to analyze</span>`;
+    const titleText = g.chapter_name
+      ? `${g.student_color === "w" ? "⚪" : "⚫"} ${g.chapter_name}`
+      : `${g.student_color === "w" ? "⚪" : "⚫"} vs ${g.opponent} (${g.opponent_elo})`;
     div.innerHTML = `
       <div class="game-row-top">
-        <span>${g.student_color === "w" ? "⚪" : "⚫"} vs ${g.opponent} (${g.opponent_elo})</span>
+        <span>${titleText}</span>
         <span class="${resCls}">${g.outcome.toUpperCase()}</span>
       </div>
       <div class="game-row-bot">
@@ -1044,6 +1052,8 @@ async function openGame(g) {
     updatePlayerBanners();
     await loadGames(); // refresh cached badges
     await goToPly(0);
+  } catch (err) {
+    setCoachFeedback(`<b class="text-err">Could not analyze game:</b> ${err.message}`, "error");
   } finally {
     setLoading(false);
   }
@@ -1099,10 +1109,18 @@ function bindEvents() {
   document.getElementById("pgn-file-input").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const text = await file.text();
-    const res = await apiPost("/api/upload-pgn", { filename: file.name, content: text });
-    await loadPgns(res.filename);
-    e.target.value = "";
+    setLoading(true, `Uploading ${file.name}...`);
+    try {
+      const text = await file.text();
+      const res = await apiPost("/api/upload-pgn", { filename: file.name, content: text });
+      await loadPgns(res.filename);
+      setCoachFeedback(`<b>✓ Uploaded ${res.filename}!</b> Select any game on the left to analyze.`, "success");
+    } catch (err) {
+      setCoachFeedback(`<b class="text-err">Upload failed:</b> ${err.message}`, "error");
+    } finally {
+      setLoading(false);
+      e.target.value = "";
+    }
   };
 
   // Import directly from Lichess

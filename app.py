@@ -303,6 +303,13 @@ def cache_key(filename: str, game_index: int, student: str) -> str:
     return f"{Path(filename).name}::{game_index}::{student}"
 
 
+def strip_pgn_tags(comment: str) -> str:
+    if not comment:
+        return ""
+    cleaned = re.sub(r"\[%[^\]]*\]", "", comment)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool = False):
     cache = load_json(CACHE_PATH, {})
     ckey = cache_key(filename, game_index, student)
@@ -314,23 +321,41 @@ def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool =
         raise IndexError("Game index out of range")
     _, game = games[game_index]
 
+    mainline_nodes = list(game.mainline())
+    if not mainline_nodes:
+        raise ValueError("This chapter has no chess moves (text-only info chapter).")
+
     white = game.headers.get("White", "White")
     black = game.headers.get("Black", "Black")
     student_color = chess.WHITE if white.lower() == student.lower() else chess.BLACK
-    gid = game.headers.get("GameId") or f"game_{game_index + 1}"
+    gid = game.headers.get("GameId") or game.headers.get("ChapterName") or f"game_{game_index + 1}"
 
     board = game.board()
-    limit = chess.engine.Limit(depth=12, time=0.07)
-    info_prev = ENGINE.analyse(board, limit)
-    prev_score = info_prev["score"]
-    prev_best = info_prev.get("pv", [None])[0]
+    embedded_eval_count = sum(1 for n in mainline_nodes if n.eval() is not None)
+    use_embedded = embedded_eval_count >= max(1, int(len(mainline_nodes) * 0.6))
+
+    is_cloud = bool(os.environ.get("PORT"))
+    if is_cloud:
+        per_ply_t = min(0.05, 14.0 / max(1, len(mainline_nodes)))
+        limit = chess.engine.Limit(depth=10, time=per_ply_t)
+    else:
+        limit = chess.engine.Limit(depth=12, time=0.07)
+
+    if use_embedded:
+        prev_score = chess.engine.PovScore(chess.engine.Cp(20), chess.WHITE)
+        prev_best = None
+    else:
+        info_prev = ENGINE.analyse(board, limit)
+        prev_score = info_prev["score"]
+        prev_best = info_prev.get("pv", [None])[0]
 
     moves_data = []
     stu_cpls = []
     stu_counts = {"inaccuracy": 0, "mistake": 0, "blunder": 0}
     opp_counts = {"inaccuracy": 0, "mistake": 0, "blunder": 0}
 
-    for ply, move in enumerate(game.mainline_moves(), 1):
+    for ply, node in enumerate(mainline_nodes, 1):
+        move = node.move
         mover = board.turn
         move_no = (ply + 1) // 2
         san = board.san(move)
@@ -357,6 +382,16 @@ def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool =
                 cp_stu_after = 0
                 eval_white_after = "0.00"
                 next_best = None
+        elif use_embedded:
+            ev = node.eval()
+            if ev is not None:
+                curr_score = ev
+            else:
+                curr_score = prev_score
+            cp_after_mover = score_to_cp(curr_score, mover)
+            cp_stu_after = score_to_cp(curr_score, student_color)
+            eval_white_after = score_to_display(curr_score, chess.WHITE)
+            next_best = None
         else:
             info_curr = ENGINE.analyse(board, limit)
             curr_score = info_curr["score"]
@@ -382,6 +417,8 @@ def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool =
         refutation_uci = next_best.uci() if next_best else None
         refutation_san = board.san(next_best) if (next_best and next_best in board.legal_moves) else None
 
+        raw_comment = getattr(node, "comment", "") or " ".join(getattr(node, "comments", []) or [])
+
         moves_data.append({
             "ply": ply,
             "move_no": move_no,
@@ -404,11 +441,34 @@ def analyze_pgn_game(filename: str, game_index: int, student: str, force: bool =
             "win_drop": round(win_drop, 1),
             "accuracy": round(acc, 1),
             "tag": tag,
-            "is_turning_point": (mover == student_color and win_drop >= 12.0),
+            "comment": strip_pgn_tags(raw_comment),
+            "is_turning_point": (mover == student_color and win_drop >= 10.0),
         })
 
         prev_score = curr_score
         prev_best = next_best
+
+    # If we used embedded Lichess [%eval] tags, enrich turning points (up to 12) with exact Stockfish best move + refutation!
+    if use_embedded:
+        tp_limit = chess.engine.Limit(depth=12, time=0.08)
+        enrich_targets = [m for m in moves_data if m["is_turning_point"]][:12]
+        for m in enrich_targets:
+            try:
+                b_pre = chess.Board(m["fen_before"])
+                info_b = ENGINE.analyse(b_pre, tp_limit)
+                bm = info_b.get("pv", [None])[0]
+                if bm and bm in b_pre.legal_moves:
+                    m["best_uci"] = bm.uci()
+                    m["best_san"] = b_pre.san(bm)
+                b_post = chess.Board(m["fen_after"])
+                if not b_post.is_game_over():
+                    info_r = ENGINE.analyse(b_post, tp_limit)
+                    rm = info_r.get("pv", [None])[0]
+                    if rm and rm in b_post.legal_moves:
+                        m["refutation_uci"] = rm.uci()
+                        m["refutation_san"] = b_post.san(rm)
+            except Exception:
+                pass
 
     stu_acc = lichess_game_accuracy(moves_data, True)
     opp_acc = lichess_game_accuracy(moves_data, False)
@@ -500,6 +560,8 @@ class CoachHandler(SimpleHTTPRequestHandler):
                 games = read_pgn_games(pgn_name)
                 stats = {}
                 for _, g in games:
+                    if next(iter(g.mainline_moves()), None) is None:
+                        continue
                     w = g.headers.get("White", "")
                     b = g.headers.get("Black", "")
                     res = g.headers.get("Result", "*")
@@ -529,6 +591,9 @@ class CoachHandler(SimpleHTTPRequestHandler):
                 cache = load_json(CACHE_PATH, {})
                 out = []
                 for idx, g in games:
+                    plies = sum(1 for _ in g.mainline_moves())
+                    if plies == 0:
+                        continue
                     w = g.headers.get("White", "")
                     b = g.headers.get("Black", "")
                     if student.lower() not in (w.lower(), b.lower()):
@@ -543,11 +608,11 @@ class CoachHandler(SimpleHTTPRequestHandler):
                         outcome = "loss"
                     ckey = cache_key(pgn_name, idx, student)
                     cached = cache.get(ckey)
-                    plies = sum(1 for _ in g.mainline_moves())
                     out.append({
                         "pgn": pgn_name,
                         "game_index": idx,
                         "game_id": g.headers.get("GameId") or f"game_{idx + 1}",
+                        "chapter_name": g.headers.get("ChapterName", ""),
                         "student_color": "w" if is_w else "b",
                         "opponent": b if is_w else w,
                         "opponent_elo": g.headers.get("BlackElo" if is_w else "WhiteElo", "?"),
